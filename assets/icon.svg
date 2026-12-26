@@ -1,4 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0284c7"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">D</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">DeadPixel broken monitor</title>
+  <g fill="none" stroke="#82ad43" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="7" y="12" width="50" height="34" rx="5"/>
+    <path d="M32 46v8m-10 0h20M39 12l-7 11 9 4-6 12"/>
+  </g>
 </svg>
