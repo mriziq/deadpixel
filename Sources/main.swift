@@ -125,107 +125,293 @@ final class CalibrationView: NSView {
     }
 }
 
+private enum PermissionDestination: String {
+    case preferences, calibration, apply
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow!
     private var calibration: NSWindow?
     private var displayObserver: NSObjectProtocol?
     private var desktop: DesktopSession?
     private var permissionGuide: PermissionGuide?
-    private let guidePendingKey = "PermissionGuidePending"
+    private var tutorialStep: TutorialStep?
+    private var quitting = false
+    private let preferences = UserDefaults.standard
+    private let tutorialKey = "OnboardingStep"
+    private let guidePendingKey = "PermissionGuideDestination"
     private let inputRequiredKey = "PermissionGuideNeedsInputMonitoring"
     private let menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let appMenu = NSMenu()
-    private let status = NSTextField(wrappingLabelWithString: "Setup opens on the display containing this window.")
+    private let status = NSTextField(wrappingLabelWithString: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let title = NSTextField(labelWithString: "DeadPixel")
-        title.font = .systemFont(ofSize: 28, weight: .bold)
-        let description = NSTextField(wrappingLabelWithString:
-            "Find a usable rectangle on a damaged display. Select an edge with L, R, T, or B, then use the arrow keys to move it past the damage.")
-        let button = NSButton(title: "Calibrate Display", target: self, action: #selector(begin))
-        button.keyEquivalent = "\r"
-        let apply = NSButton(title: "Apply Saved Area", target: self, action: #selector(applySavedArea))
-        let permissions = NSButton(title: "Set Up Permissions…", target: self, action: #selector(showPermissions))
-        permissions.bezelStyle = .inline
-        let buttons = NSStackView(views: [button, apply])
-        let stack = NSStackView(views: [title, description, buttons, permissions, status])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        let content = NSView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            description.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            status.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
-        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 275),
+        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 410),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "DeadPixel"
-        window.contentView = content
+        window.isReleasedWhenClosed = false
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        let icon = NSImage(named: "DeadPixel")
+
+        let icon = NSImage(named: "DeadPixel")?.copy() as? NSImage
         icon?.size = CGSize(width: 21, height: 21)
         icon?.isTemplate = true
         icon?.accessibilityDescription = "DeadPixel"
         menuItem.button?.image = icon
         menuItem.button?.toolTip = "DeadPixel"
-        let root = NSMenuItem()
-        appMenu.addItem(root)
+        appMenu.addItem(NSMenuItem())
         NSApp.mainMenu = appMenu
+
+        if preferences.string(forKey: tutorialKey) != "finished" {
+            tutorialStep = savedTutorialStep
+        }
+        renderWindow()
         updateMenu()
-        NSApp.activate(ignoringOtherApps: true)
-        if UserDefaults.standard.bool(forKey: guidePendingKey) { showPermissions() }
+        showWindow()
+        if let raw = preferences.string(forKey: guidePendingKey), let destination = PermissionDestination(rawValue: raw) {
+            openPermissions(then: destination)
+        }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { desktop?.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        quitting = true
+        desktop?.stop()
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) { permissionGuide?.refresh() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { openPreferences() }
+        return false
+    }
+
+    private var savedTutorialStep: TutorialStep {
+        preferences.string(forKey: tutorialKey).flatMap(TutorialStep.init(rawValue:)) ?? .welcome
+    }
 
     private func updateMenu() {
         let menu = NSMenu()
-        let entries: [(String, Selector)] = desktop == nil
-            ? [("Open DeadPixel", #selector(showWindow)), ("Apply Saved Area", #selector(applySavedArea)),
-               ("Set Up Permissions…", #selector(showPermissions))]
-            : [("Restore Desktop    ⌥⇧⌘D", #selector(restoreDesktop))]
-        for (title, action) in entries {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        let preferencesItem = menu.addItem(withTitle: "Preferences…", action: #selector(openPreferences), keyEquivalent: ",")
+        preferencesItem.target = self
+        if desktop != nil {
+            menu.addItem(withTitle: "Restore Desktop    ⌥⇧⌘D", action: #selector(restoreDesktop), keyEquivalent: "").target = self
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit DeadPixel", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menuItem.menu = menu
-        if let root = appMenu.items.first {
-            let submenu = NSMenu()
-            if desktop != nil {
-                submenu.addItem(withTitle: "Restore Desktop", action: #selector(restoreDesktop), keyEquivalent: "").target = self
-                submenu.addItem(.separator())
-            }
-            submenu.addItem(withTitle: "Quit DeadPixel", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            root.submenu = submenu
+
+        let submenu = NSMenu()
+        submenu.addItem(withTitle: "Preferences…", action: #selector(openPreferences), keyEquivalent: ",").target = self
+        if desktop != nil {
+            submenu.addItem(withTitle: "Restore Desktop", action: #selector(restoreDesktop), keyEquivalent: "").target = self
         }
+        submenu.addItem(.separator())
+        submenu.addItem(withTitle: "Quit DeadPixel", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.items.first?.submenu = submenu
     }
 
-    @objc private func showWindow() {
+    private func renderWindow() {
+        let title = NSTextField(wrappingLabelWithString: tutorialStep?.title ?? "DeadPixel Preferences")
+        title.font = .systemFont(ofSize: 25, weight: .bold)
+        let steps: [NSView]
+        var footer: NSStackView?
+        if let step = tutorialStep {
+            window.title = "DeadPixel Setup"
+            let progress = NSTextField(labelWithString: "Step \(step.number) of 5")
+            progress.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            progress.textColor = .secondaryLabelColor
+            let mark = NSImageView(image: NSImage(named: "DeadPixel") ?? NSImage())
+            mark.imageScaling = .scaleProportionallyUpOrDown
+            mark.setAccessibilityElement(false)
+            mark.widthAnchor.constraint(equalToConstant: 42).isActive = true
+            mark.heightAnchor.constraint(equalToConstant: 42).isActive = true
+            let heading = NSStackView(views: [mark, NSView(), progress])
+            heading.alignment = .centerY
+            let instructions = NSTextField(wrappingLabelWithString: step.instructions)
+            instructions.font = .systemFont(ofSize: 14)
+            instructions.textColor = .secondaryLabelColor
+            var content: [NSView] = [heading, title, instructions]
+            if let screenshot = tutorialScreenshot(for: step) { content.append(screenshot) }
+            steps = content
+
+            let next = NSButton(title: step.buttonTitle, target: self, action: #selector(advanceTutorial))
+            next.keyEquivalent = "\r"
+            var buttons: [NSView] = []
+            if step.previous != nil {
+                buttons.append(NSButton(title: "Back", target: self, action: #selector(previousTutorialStep)))
+            }
+            if step != .recovery {
+                let later = NSButton(title: "Set Up Later", target: self, action: #selector(finishTutorial))
+                later.bezelStyle = .inline
+                buttons.append(later)
+            }
+            buttons += [NSView(), next]
+            footer = NSStackView(views: buttons)
+        } else {
+            window.title = "DeadPixel Preferences"
+            let description = NSTextField(wrappingLabelWithString: desktop == nil
+                ? "Calibrate your display, apply a saved working area, or check access in System Settings. To close the app, choose Quit DeadPixel from the menu-bar icon."
+                : "Working area active. Restore the desktop before changing calibration or permissions. You can also choose Quit DeadPixel from the menu-bar icon.")
+            if desktop != nil {
+                let restore = NSButton(title: "Restore Desktop", target: self, action: #selector(restoreDesktop))
+                steps = [title, description, restore]
+            } else {
+                let calibrate = NSButton(title: "Calibrate Display", target: self, action: #selector(begin))
+                let apply = NSButton(title: "Apply Saved Area", target: self, action: #selector(applySavedArea))
+                let permissions = NSButton(title: "Set Up Permissions…", target: self, action: #selector(showPermissions))
+                let tutorial = NSButton(title: "Open Tutorial…", target: self, action: #selector(openTutorial))
+                steps = [title, description, NSStackView(views: [calibrate, apply]), NSStackView(views: [permissions, tutorial])]
+            }
+        }
+
+        let stack = NSStackView(views: steps + [status])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        status.textColor = .secondaryLabelColor
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = document
+        if let footer {
+            let separator = NSBox()
+            separator.boxType = .separator
+            let content = NSStackView(views: [scroll, separator, footer])
+            content.orientation = .vertical
+            content.alignment = .centerX
+            content.spacing = 0
+            content.setCustomSpacing(12, after: separator)
+            content.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
+            window.contentView = content
+            NSLayoutConstraint.activate([
+                scroll.widthAnchor.constraint(equalTo: content.widthAnchor),
+                separator.widthAnchor.constraint(equalTo: content.widthAnchor),
+                footer.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -40),
+            ])
+        } else {
+            window.contentView = scroll
+        }
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20),
+        ] + stack.arrangedSubviews.compactMap { view in
+            guard view is NSTextField || view is NSImageView || (tutorialStep != nil && view === stack.arrangedSubviews.first) else { return nil }
+            return view.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        })
+    }
+
+    private func tutorialScreenshot(for step: TutorialStep) -> NSImageView? {
+        let asset: String
+        let description: String
+        switch step {
+        case .calibration:
+            asset = "OnboardingCalibration"
+            description = "Example calibration screen with the excluded right edge shaded."
+        case .apply:
+            asset = "OnboardingConfirmation"
+            description = "Example desktop confirmation with Restore Desktop, Keep Working Area, and the time remaining."
+        default: return nil
+        }
+        guard let image = NSImage(named: asset) else { return nil }
+        let screenshot = NSImageView(image: image)
+        screenshot.imageScaling = .scaleProportionallyUpOrDown
+        screenshot.heightAnchor.constraint(equalToConstant: step == .calibration ? 165 : 143).isActive = true
+        screenshot.setAccessibilityElement(true)
+        screenshot.setAccessibilityLabel(description)
+        return screenshot
+    }
+
+    private func showWindow() {
+        if desktop?.isConfirmed == true, let screen = NSScreen.screens.first(where: { $0.displayID == CGMainDisplayID() }) {
+            let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+            let width = min(520, frame.width)
+            let height = min(438, frame.height)
+            window.setFrame(CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height), display: true)
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func restoreDesktop() { desktop?.stop() }
+    @objc private func openPreferences() {
+        guard calibration == nil, desktop == nil || desktop?.isConfirmed == true else { return }
+        if permissionGuide == nil {
+            tutorialStep = nil
+            renderWindow()
+        }
+        showWindow()
+    }
 
-    @objc private func showPermissions() {
+    @objc private func openTutorial() {
+        guard desktop == nil, calibration == nil, permissionGuide == nil else { return }
+        setTutorialStep(savedTutorialStep)
+        showWindow()
+    }
+
+    private func setTutorialStep(_ step: TutorialStep) {
+        tutorialStep = step
+        preferences.set(step.rawValue, forKey: tutorialKey)
+        status.stringValue = ""
+        renderWindow()
+    }
+
+    @objc private func advanceTutorial() {
+        switch tutorialStep {
+        case .welcome: setTutorialStep(.permissions)
+        case .permissions: openPermissions(then: .calibration)
+        case .calibration: begin()
+        case .apply: applySavedArea()
+        case .recovery: finishTutorial()
+        case nil: break
+        }
+    }
+
+    @objc private func previousTutorialStep() {
+        if let step = tutorialStep?.previous { setTutorialStep(step) }
+    }
+
+    @objc private func finishTutorial() {
+        let wasRecovery = tutorialStep == .recovery
+        preferences.set("finished", forKey: tutorialKey)
+        tutorialStep = nil
+        status.stringValue = ""
+        renderWindow()
+        if wasRecovery, desktop != nil { window.orderOut(nil) }
+    }
+
+    @objc private func restoreDesktop() { desktop?.stop() }
+    @objc private func showPermissions() { openPermissions(then: .preferences) }
+
+    private func openPermissions(then destination: PermissionDestination) {
         guard desktop == nil, calibration == nil, permissionGuide == nil else { return }
         showWindow()
-        let preferences = UserDefaults.standard
-        preferences.set(true, forKey: guidePendingKey)
-        let guide = PermissionGuide(needsInput: preferences.bool(forKey: inputRequiredKey)) { [weak self] proceed in
+        preferences.set(destination.rawValue, forKey: guidePendingKey)
+        let readyTitle: String
+        switch destination {
+        case .preferences: readyTitle = "Done"
+        case .calibration: readyTitle = "Continue"
+        case .apply: readyTitle = "Apply Working Area"
+        }
+        let guide = PermissionGuide(needsInput: preferences.bool(forKey: inputRequiredKey), readyTitle: readyTitle) { [weak self] proceed in
             guard let self, let sheet = self.permissionGuide?.window else { return }
-            preferences.removeObject(forKey: self.guidePendingKey)
+            self.preferences.removeObject(forKey: self.guidePendingKey)
             self.window.endSheet(sheet)
             self.permissionGuide = nil
-            if proceed { self.applySavedArea() }
+            guard proceed else { return }
+            switch destination {
+            case .preferences: self.status.stringValue = "Permissions ready."
+            case .calibration: self.setTutorialStep(.calibration)
+            case .apply: self.applySavedArea()
+            }
         }
         permissionGuide = guide
         if let sheet = guide.window { window.beginSheet(sheet) }
@@ -251,28 +437,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let bounds = CGRect(origin: .zero, size: screen.frame.size)
         guard let key = savedAreaKey(for: screen), let area = savedArea(for: key), area.fits(bounds) else {
+            if tutorialStep == .apply { setTutorialStep(.calibration) }
             status.stringValue = "Calibrate this display before applying a working area."
             showWindow()
             return
         }
         if !DesktopPermission.screenRecording.isGranted || !DesktopPermission.accessibility.isGranted
             || (UserDefaults.standard.bool(forKey: inputRequiredKey) && !DesktopPermission.inputMonitoring.isGranted) {
-            showPermissions()
+            openPermissions(then: .apply)
             return
         }
         status.stringValue = "Starting the live desktop. Press ⌥⇧⌘D to restore."
         window.orderOut(nil)
-        let session = DesktopSession(screen: screen, rect: area.rect(in: bounds)) { [weak self] message, permission in
+        let session = DesktopSession(screen: screen, rect: area.rect(in: bounds), onKeep: { [weak self] in
+            guard let self, self.tutorialStep == .apply else { return }
+            self.setTutorialStep(.recovery)
+            self.showWindow()
+        }, onEnd: { [weak self] message, permission in
             guard let self else { return }
             self.desktop = nil
+            guard !self.quitting else { return }
+            self.window.setContentSize(NSSize(width: 520, height: 410))
+            self.window.center()
             self.status.stringValue = message
+            self.renderWindow()
             self.updateMenu()
             self.showWindow()
             if permission == .inputMonitoring {
-                UserDefaults.standard.set(true, forKey: self.inputRequiredKey)
-                self.showPermissions()
+                self.preferences.set(true, forKey: self.inputRequiredKey)
+                self.openPermissions(then: .apply)
             }
-        }
+        })
         desktop = session
         updateMenu()
         Task { await session.start() }
@@ -293,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             if let area, let data = try? JSONEncoder().encode(area) {
                 UserDefaults.standard.set(data, forKey: key)
+                if self.tutorialStep == .calibration { self.setTutorialStep(.apply) }
                 let rect = area.rect(in: bounds)
                 self.status.stringValue = "Saved \(Int(rect.width)) × \(Int(rect.height)) pt for this display."
             } else {
@@ -322,7 +518,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-if let flag = CommandLine.arguments.firstIndex(of: "--test-display") {
+if CommandLine.arguments.contains("--export-onboarding-screens") {
+    _ = NSApplication.shared
+    let samples: [(String, NSView)] = [
+        ("OnboardingCalibration", CalibrationView(size: CGSize(width: 720, height: 315), area: WorkingArea(right: 200)) { _ in }),
+        ("OnboardingConfirmation", DesktopConfirmationView(size: CGSize(width: 390, height: 170), target: nil, restore: nil, keep: nil))
+    ]
+    for (name, view) in samples {
+        let window = NSWindow(contentRect: view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { exit(1) }
+        try png.write(to: URL(fileURLWithPath: "assets/\(name).png"))
+    }
+} else if let flag = CommandLine.arguments.firstIndex(of: "--test-display") {
     let arguments = CommandLine.arguments.dropFirst(flag + 1)
     let width = arguments.first.flatMap(UInt32.init) ?? 800
     let height = arguments.dropFirst().first.flatMap(UInt32.init) ?? 600

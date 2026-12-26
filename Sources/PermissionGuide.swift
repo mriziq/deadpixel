@@ -47,12 +47,14 @@ final class PermissionGuide: NSWindowController {
     private let settings = NSButton()
     private let restart = NSButton()
     private let needsInput: Bool
+    private let readyTitle: String
     private var requested = Set<DesktopPermission>()
     private var missing: DesktopPermission?
     private let finish: (Bool) -> Void
 
-    init(needsInput: Bool, finish: @escaping (Bool) -> Void) {
+    init(needsInput: Bool, readyTitle: String, finish: @escaping (Bool) -> Void) {
         self.needsInput = needsInput
+        self.readyTitle = readyTitle
         self.finish = finish
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 495, height: 255),
                             styleMask: [.titled], backing: .buffered, defer: false)
@@ -101,8 +103,8 @@ final class PermissionGuide: NSWindowController {
         if previous != missing { feedback.stringValue = "" }
         guard let missing else {
             header.stringValue = "Permissions Ready"
-            detail.stringValue = "DeadPixel has the access it needs. Continue to preview the desktop in your saved working area."
-            primary.title = "Continue"
+            detail.stringValue = "DeadPixel has the access it needs to show and control the working-area desktop."
+            primary.title = readyTitle
             settings.isHidden = true
             restart.isHidden = true
             return

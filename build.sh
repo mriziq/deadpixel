@@ -12,6 +12,7 @@ done
 xcrun lipo -create build/DeadPixel-arm64 build/DeadPixel-x86_64 -output "$app/Contents/MacOS/DeadPixel"
 cp Info.plist "$app/Contents/Info.plist"
 cp assets/DeadPixel.icns "$app/Contents/Resources/"
+cp assets/OnboardingCalibration.png assets/OnboardingConfirmation.png "$app/Contents/Resources/"
 codesign --force --sign "${DEADPIXELS_SIGN_IDENTITY:--}" --options runtime --timestamp=none "$app"
 "$app/Contents/MacOS/DeadPixel" --self-test
 

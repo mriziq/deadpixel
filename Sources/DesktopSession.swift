@@ -45,6 +45,7 @@ final class DesktopSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
     private let rect: CGRect
     private let physicalSize: CGSize
     private let scale: UInt32
+    private let onKeep: () -> Void
     private let onEnd: (String, DesktopPermission?) -> Void
     private var virtualDisplay: NSObject?
     private var virtualID: CGDirectDisplayID = 0
@@ -61,12 +62,14 @@ final class DesktopSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
     private var stopped = false
     private var receivedFrame = false
     private var changedArrangement = false
+    private(set) var isConfirmed = false
 
-    init(screen: NSScreen, rect: CGRect, onEnd: @escaping (String, DesktopPermission?) -> Void) {
+    init(screen: NSScreen, rect: CGRect, onKeep: @escaping () -> Void, onEnd: @escaping (String, DesktopPermission?) -> Void) {
         physicalID = screen.displayID
         physicalSize = screen.frame.size
         self.rect = rect
         scale = screen.backingScaleFactor >= 2 ? 2 : 1
+        self.onKeep = onKeep
         self.onEnd = onEnd
     }
 
@@ -215,38 +218,29 @@ final class DesktopSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
 
     private func beginTrial() {
         timeout?.invalidate()
-        timeout = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
-            self?.stop("The test timed out. The original desktop was restored.")
-        }
         let screen = CGDisplayBounds(virtualID)
-        let size = CGSize(width: min(360, screen.width - 24), height: 150)
+        let size = CGSize(width: min(390, screen.width - 24), height: 170)
         let panel = CalibrationPanel(contentRect: CGRect(x: (screen.width - size.width) / 2,
                                                          y: (screen.height - size.height) / 2,
                                                          width: size.width, height: size.height),
                                      styleMask: [.titled], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        panel.title = "Keep this desktop?"
+        panel.title = "DeadPixel Preview"
         panel.level = .floating
-        let message = NSTextField(wrappingLabelWithString:
-            "The desktop restores in 20 seconds unless you keep it. Press ⌥⇧⌘D anytime to stop.")
-        let restore = NSButton(title: "Restore Desktop", target: self, action: #selector(restoreDesktop))
-        restore.keyEquivalent = "\u{1B}"
-        let keep = NSButton(title: "Keep Working Area", target: self, action: #selector(keepWorkingArea))
-        let buttons = NSStackView(views: [restore, keep])
-        let stack = NSStackView(views: [message, buttons])
-        stack.spacing = 14
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            message.widthAnchor.constraint(equalTo: stack.widthAnchor),
-        ])
+        let content = DesktopConfirmationView(size: size, target: self, restore: #selector(restoreDesktop),
+                                              keep: #selector(keepWorkingArea))
         panel.contentView = content
+        let deadline = Date().addingTimeInterval(20)
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self, weak content] _ in
+            let seconds = Int(ceil(deadline.timeIntervalSinceNow))
+            if seconds <= 0 {
+                self?.stop("The test timed out. The original desktop was restored.")
+            } else {
+                content?.update(seconds: seconds)
+            }
+        }
+        timeout = timer
+        RunLoop.main.add(timer, forMode: .common)
         confirmation = panel
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -259,6 +253,8 @@ final class DesktopSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
         timeout = nil
         confirmation?.close()
         confirmation = nil
+        isConfirmed = true
+        onKeep()
         moveWindows()
         windowTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.moveWindows() }
     }
